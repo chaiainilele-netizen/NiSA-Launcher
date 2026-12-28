@@ -37,7 +37,7 @@ public final class Health {
 
         /** 一行给人看的结论，设置页直接显示。 */
         public String stateText() {
-            if (!up) return "服务缺失";
+            if (!up) return "未接入";
             if (!bound) return "未连接";
             return "正常";
         }
