@@ -634,11 +634,17 @@ musicFilter.addAction(A2dpMusicReceiver.ACTION_PLAYSTATE_CHANGED_2);
         if (btMusic != null) return;   // 已连上（重试任务的保护）
         try {
             btMusic = BtMusicClient.connect(new BtMusicClient.Listener() {
-                @Override
-                public void onEvent(String what, String detail) {
-                    handleBtEvent(what, detail);
-                }
-            });
+    @Override
+    public void onMusicInfo(String title, String artist, String album, long duration, boolean playing) {
+        handleBtEvent("track", title + "|" + artist + "|" + album);
+        handleBtEvent(playing ? "play" : "pause", "");
+    }
+
+    @Override
+    public void onPlayState(int state) {
+        handleBtEvent(state == 1 ? "play" : "pause", "");
+    }
+});
             if (btMusic == null) {
                 scheduleBtRetry("Binder 未就绪（服务未发布）");
                 return;
