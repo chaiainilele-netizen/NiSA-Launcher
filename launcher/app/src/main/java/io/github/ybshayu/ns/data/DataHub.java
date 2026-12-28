@@ -240,7 +240,8 @@ public final class DataHub {
         public long realPosMs = -1;
 
         public boolean hasData() {
-            return title.length() > 0 || lyricLine.length() > 0;
+    return title.length() > 0 || lyricLine.length() > 0
+            || artist.length() > 0 || album.length() > 0;
         }
         public int progressSec() {
             if (realPosMs >= 0) {
