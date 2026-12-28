@@ -488,7 +488,11 @@ public final class DataHub {
             fl().log("ANAVI", "高德广播注册失败 " + failure);
         }
         IntentFilter musicFilter = new IntentFilter();
-        musicFilter.addAction(A2dpMusicReceiver.ACTION_METADATA);
+        musicFilter.addAction(A2dpMusicReceiver.ACTION_METADATA);musicFilter.addAction(A2dpMusicReceiver.ACTION_A2DP_STATE);
+musicFilter.addAction(A2dpMusicReceiver.ACTION_META_CHANGED);
+musicFilter.addAction(A2dpMusicReceiver.ACTION_META_CHANGED_2);
+musicFilter.addAction(A2dpMusicReceiver.ACTION_PLAYSTATE_CHANGED);
+musicFilter.addAction(A2dpMusicReceiver.ACTION_PLAYSTATE_CHANGED_2);
         musicFilter.addAction(A2dpMusicReceiver.ACTION_PLAYSTATUS);
         try {
             ctx.registerReceiver(a2dpReceiver, musicFilter);
