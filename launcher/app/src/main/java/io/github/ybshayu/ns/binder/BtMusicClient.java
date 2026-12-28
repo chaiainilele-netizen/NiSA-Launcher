@@ -1,93 +1,104 @@
 package io.github.ybshayu.ns.binder;
 
-import io.github.ybshayu.ns.HsaeService;
-
-import android.graphics.Bitmap;
-import android.os.Binder;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.util.Log;
 
+import io.github.ybshayu.ns.LauncherApp;
+
 /**
- * Hand-rolled client for com.hsae.auto.IBINDER_BT_MUSIC_MANAGER.
+ * 讯飞车机蓝牙音乐客户端。
+ * 绑定：com.iflytek.autofly.music/.service.MusicAIDLService
+ * 接口：com.iflytek.autofly.music.aidl.IRemoteCall
  *
- * Wire protocol of the HSAE autosdk service:
- *   Interface:  com.hsae.autosdk.bt.music.IBTMusicManager
- *     transact(1)  isConnected() -> int
- *     transact(13) getTrackName() -> String
- *     transact(14) getAlbumName() -> String
- *     transact(15) getArtistName() -> String
- *     transact(20) getBtMusicInfo() -> BTMusicInfo (name, artist, album, bitmap)
- *     transact(24) registerBTMusicListener(listener)   (one-way)
- *     transact(25) unregisterBTMusicListener(listener) (one-way)
- *
- * Callback com.hsae.autosdk.bt.music.IBTMusicListener delivers:
- *   code 1: onModeChanged(int shuffle, int repeat)
- *   code 2: onPlaybackStateChanged(int state)
- *   code 3: onTrackProgress(long position, long duration)
- *   code 4: syncBtMusicInfo(BTMusicInfo)  {String name, artist, album; Bitmap}
- *   code 5: syncAudioWarningInfo(int)
- *   code 6: syncBtMusicProtocolState(int)
- *
- * NOTE: BTMusicInfo has NO lyrics field. Whether lyrics ride on the
- * A2DP_METADATA broadcast is exactly what the probe must discover.
+ * 事务码：
+ * 0x1 registerCallback
+ * 0x2 unregisterCallback
+ * 0x3 play
+ * 0x4 pause
+ * 0x5 prev
+ * 0x6 next
+ * 0x7 getCurrentTrack -> SongParcel
+ * 0x8 getPlayState -> int
+ * 0x9 isFavored
  */
 public final class BtMusicClient {
 
-    private static final String TAG = "BtMusicClient";
-    private static final String DESCRIPTOR = "com.hsae.autosdk.bt.music.IBTMusicManager";
-    private static final String CB_DESCRIPTOR = "com.hsae.autosdk.bt.music.IBTMusicListener";
+    private static final String TAG = "NiSA-BT";
+    private static final String PKG = "com.iflytek.autofly.music";
+    private static final String SERVICE = "com.iflytek.autofly.music.service.MusicAIDLService";
+    private static final String DESCRIPTOR = "com.iflytek.autofly.music.aidl.IRemoteCall";
+    private static final String CB_DESCRIPTOR = "com.iflytek.autofly.music.aidl.IRemoteCallback";
 
-    private static final int T_IS_CONNECTED = 1;
-    private static final int T_PAUSE = 2;
-    private static final int T_PLAY = 3;
-    private static final int T_PREV = 4;
-    private static final int T_NEXT = 5;
-    private static final int T_GET_TRACK_NAME = 13;
-    private static final int T_GET_ALBUM_NAME = 14;
-    private static final int T_GET_ARTIST_NAME = 15;
-    private static final int T_GET_BT_MUSIC_INFO = 20;
-    private static final int T_REGISTER = 24;
-    private static final int T_UNREGISTER = 25;
+    private static final int T_REGISTER = 0x1;
+    private static final int T_UNREGISTER = 0x2;
+    private static final int T_PLAY = 0x3;
+    private static final int T_PAUSE = 0x4;
+    private static final int T_PREV = 0x5;
+    private static final int T_NEXT = 0x6;
+    private static final int T_GET_TRACK = 0x7;
+    private static final int T_GET_PLAY_STATE = 0x8;
 
     public interface Listener {
-        void onEvent(String what, String detail);
+        void onMusicInfo(String title, String artist, String album, long duration, boolean playing);
+        void onPlayState(int state);
     }
 
-    private final IBinder remote;
+    private IBinder remote;
     private final Listener listener;
-    private final CallbackStub stub = new CallbackStub();
-    private boolean registered = false;
+    private boolean registered;
+    private final IBinder stub;
 
-    private BtMusicClient(IBinder remote, Listener listener) {
-        this.remote = remote;
+    private BtMusicClient(IBinder binder, Listener listener) {
+        this.remote = binder;
         this.listener = listener;
+        this.stub = new CallbackBinder();
     }
 
     public static BtMusicClient connect(Listener listener) {
-        IBinder b = HsaeService.get(HsaeService.BT_MUSIC_MANAGER);
-        if (b == null) return null;
-        return new BtMusicClient(b, listener);
+        try {
+            Context ctx = LauncherApp.getAppContext();
+            if (ctx == null) return null;
+            Intent intent = new Intent();
+            intent.setComponent(new ComponentName(PKG, SERVICE));
+            final BtMusicClient[] holder = new BtMusicClient[1];
+            ServiceConnection conn = new ServiceConnection() {
+                @Override public void onServiceConnected(ComponentName name, IBinder service) {
+                    holder[0] = new BtMusicClient(service, listener);
+                    holder[0].register();
+                }
+                @Override public void onServiceDisconnected(ComponentName name) {
+                    holder[0] = null;
+                }
+            };
+            ctx.bindService(intent, conn, Context.BIND_AUTO_CREATE);
+            return holder[0];
+        } catch (Throwable t) {
+            Log.w(TAG, "connect failed", t);
+            return null;
+        }
     }
 
     public boolean register() {
         if (remote == null) return false;
         Parcel data = Parcel.obtain();
-        boolean ok = false;
         try {
             data.writeInterfaceToken(DESCRIPTOR);
             data.writeStrongBinder(stub);
             remote.transact(T_REGISTER, data, null, 0);
             registered = true;
-            ok = true;
-            Log.i(TAG, "registerBTMusicListener -> ok");
+            return true;
         } catch (Throwable t) {
-            Log.w(TAG, "register failed: " + t);
+            Log.w(TAG, "register failed", t);
+            return false;
         } finally {
             data.recycle();
         }
-        return ok;
     }
 
     public void unregister() {
@@ -97,39 +108,25 @@ public final class BtMusicClient {
             data.writeInterfaceToken(DESCRIPTOR);
             data.writeStrongBinder(stub);
             remote.transact(T_UNREGISTER, data, null, 0);
-            registered = false;
         } catch (Throwable t) {
-            Log.w(TAG, "unregister failed: " + t);
+            Log.w(TAG, "unregister failed", t);
         } finally {
             data.recycle();
+            registered = false;
         }
     }
-
-    // ---- polling getters (safe, no side effects) ----
 
     public boolean isConnected() {
-        return callBool(T_IS_CONNECTED, false);
+        return getPlayState() >= 0;
     }
 
-    // ---- playback control (transact codes recovered from autosdk 0913) ----
-
-    public void play() {
-        callVoid(T_PLAY);
-    }
-
-    public void pause() {
-        callVoid(T_PAUSE);
-    }
-
-    public void prev() {
-        callVoid(T_PREV);
-    }
-
-    public void next() {
-        callVoid(T_NEXT);
-    }
+    public void play() { callVoid(T_PLAY); }
+    public void pause() { callVoid(T_PAUSE); }
+    public void prev() { callVoid(T_PREV); }
+    public void next() { callVoid(T_NEXT); }
 
     private void callVoid(int code) {
+        if (remote == null) return;
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
@@ -137,146 +134,93 @@ public final class BtMusicClient {
             remote.transact(code, data, reply, 0);
             reply.readException();
         } catch (Throwable t) {
-            Log.w(TAG, "transact(" + code + ") failed: " + t);
+            Log.w(TAG, "transact " + code + " failed", t);
         } finally {
             reply.recycle();
             data.recycle();
         }
     }
 
-    public String getTrackName() {
-        return callString(T_GET_TRACK_NAME);
-    }
-
-    public String getArtistName() {
-        return callString(T_GET_ARTIST_NAME);
-    }
-
-    public String getAlbumName() {
-        return callString(T_GET_ALBUM_NAME);
-    }
-
-    /** Poll the full info parcel; bitmap is only reported by dimensions. */
-    public String getBtMusicInfoSummary() {
+    public int getPlayState() {
+        if (remote == null) return -1;
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(DESCRIPTOR);
-            remote.transact(T_GET_BT_MUSIC_INFO, data, reply, 0);
+            remote.transact(T_GET_PLAY_STATE, data, reply, 0);
             reply.readException();
-            if (reply.readInt() == 0) return "null";
-            String name = reply.readString();
-            String artist = reply.readString();
-            String album = reply.readString();
-            Bitmap bm = (Bitmap) reply.readParcelable(Bitmap.class.getClassLoader());
-            String art = bm != null ? (bm.getWidth() + "x" + bm.getHeight()) : "none";
-            return "name=" + name + " artist=" + artist + " album=" + album + " artwork=" + art;
+            return reply.readInt();
         } catch (Throwable t) {
-            return "<error: " + t + ">";
+            Log.w(TAG, "getPlayState failed", t);
+            return -1;
         } finally {
             reply.recycle();
             data.recycle();
         }
     }
 
-    private boolean callBool(int code, boolean def) {
+    public void refreshTrack() {
+        if (remote == null) return;
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(DESCRIPTOR);
-            remote.transact(code, data, reply, 0);
+            remote.transact(T_GET_TRACK, data, reply, 0);
             reply.readException();
-            return reply.readInt() != 0;
+            int present = reply.readInt();
+            if (present != 0) {
+                String rawText = reply.readString();
+                String keyWord = reply.readString();
+                String score = reply.readString();
+                String trackName = reply.readString();
+                String album = reply.readString();
+                String artURI = reply.readString();
+                String[] artists = reply.createStringArray();
+                String playList = reply.readString();
+                String[] genres = reply.createStringArray();
+                int source = reply.readInt();
+                long duration = reply.readLong();
+                String artist = artists != null && artists.length > 0 ? artists[0] : "";
+                if (listener != null) {
+                    listener.onMusicInfo(trackName, artist, album, duration, getPlayState() > 0);
+                }
+            }
         } catch (Throwable t) {
-            return def;
+            Log.w(TAG, "refreshTrack failed", t);
         } finally {
             reply.recycle();
             data.recycle();
         }
     }
 
-    private String callString(int code) {
-        Parcel data = Parcel.obtain();
-        Parcel reply = Parcel.obtain();
-        try {
-            data.writeInterfaceToken(DESCRIPTOR);
-            remote.transact(code, data, reply, 0);
-            reply.readException();
-            return reply.readString();
-        } catch (Throwable t) {
-            return "<error: " + t + ">";
-        } finally {
-            reply.recycle();
-            data.recycle();
-        }
-    }
-
-    private final class CallbackStub extends Binder {
-        CallbackStub() {
-            attachInterface(null, CB_DESCRIPTOR);
-        }
-
+    private final class CallbackBinder extends android.os.Binder {
         @Override
         protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
                 throws RemoteException {
             try {
                 data.enforceInterface(CB_DESCRIPTOR);
-            } catch (Throwable ignored) {
-            }
-            try {
                 switch (code) {
-                    case 1: {
-                        int shuffle = data.readInt();
-                        int repeat = data.readInt();
-                        emit("onModeChanged", "shuffle=" + shuffle + " repeat=" + repeat);
-                        return true;
-                    }
-                    case 2: {
+                    case 1: // onStateChanged
                         int state = data.readInt();
-                        emit("onPlaybackStateChanged", "state=" + state);
-                        return true;
-                    }
-                    case 3: {
-                        long pos = data.readLong();
-                        long dur = data.readLong();
-                        emit("onTrackProgress", "pos=" + pos + "ms dur=" + dur + "ms");
-                        return true;
-                    }
-                    case 4: {
-                        if (data.readInt() != 0) {
-                            String name = data.readString();
-                            String artist = data.readString();
-                            String album = data.readString();
-                            Bitmap bm = (Bitmap) data.readParcelable(Bitmap.class.getClassLoader());
-                            String art = bm != null ? (bm.getWidth() + "x" + bm.getHeight()) : "none";
-                            emit("syncBtMusicInfo", "name=" + name + " artist=" + artist
-                                    + " album=" + album + " artwork=" + art);
-                        } else {
-                            emit("syncBtMusicInfo", "null");
-                        }
-                        return true;
-                    }
-                    case 5: {
-                        int info = data.readInt();
-                        emit("syncAudioWarningInfo", "info=" + info);
-                        return true;
-                    }
-                    case 6: {
-                        int state = data.readInt();
-                        emit("syncBtMusicProtocolState", "state=" + state);
-                        return true;
-                    }
+                        if (listener != null) listener.onPlayState(state);
+                        break;
+                    case 2: // onUpdateTrack
+                        // 回调里可能直接带 SongParcel，实际解析按现场数据
+                        refreshTrack();
+                        break;
+                    case 3: // onProgressChanged
+                    case 4: // onBufferChanged
+                    case 5: // onPrepared
+                    case 6: // onNewTrackPrepared
+                    case 7: // onError
                     default:
-                        return super.onTransact(code, data, reply, flags);
+                        break;
                 }
-            } catch (Throwable t) {
-                Log.w(TAG, "callback error code=" + code + " " + t);
                 return true;
+            } catch (Throwable t) {
+                Log.w(TAG, "callback failed", t);
+                return false;
             }
-        }
-
-        private void emit(String what, String detail) {
-            if (listener != null) listener.onEvent(what, detail);
         }
     }
 }
