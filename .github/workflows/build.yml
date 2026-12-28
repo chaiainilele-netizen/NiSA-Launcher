@@ -1,0 +1,98 @@
+name: Build NiSA APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install Android SDK tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip zip
+          mkdir -p $HOME/android-sdk/cmdline-tools
+          cd $HOME/android-sdk/cmdline-tools
+          curl -o cmdline.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q cmdline.zip
+          mv cmdline-tools latest
+          yes | $HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager --licenses
+          $HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager "build-tools;30.0.3" "platforms;android-19"
+          echo "ANDROID_HOME=$HOME/android-sdk" >> $GITHUB_ENV
+          echo "$HOME/android-sdk/build-tools/30.0.3" >> $GITHUB_PATH
+
+      - name: Build APK
+        run: |
+          set -e
+          WORK=$RUNNER_TEMP/nisa-build
+          rm -rf $WORK
+          mkdir -p $WORK
+          cp -r launcher/app $WORK/app
+          mkdir -p $WORK/build/gen $WORK/build/obj $WORK/build/out
+
+          BT=$ANDROID_HOME/build-tools/30.0.3
+          PLATFORM=$ANDROID_HOME/platforms/android-19/android.jar
+          RES=$WORK/app/src/main/res
+          MANIFEST=$WORK/app/src/main/AndroidManifest.xml
+
+          # 1. resources compile
+          $BT/aapt2 compile --dir $RES -o $WORK/build/gen/resources.zip
+
+          # 2. link
+          $BT/aapt2 link -I $PLATFORM --manifest $MANIFEST \
+            -o $WORK/build/out/base.apk --java $WORK/build/gen \
+            --auto-add-overlay $WORK/build/gen/resources.zip
+
+          # 3. javac
+          find $WORK/app/src/main/java -name '*.java' > $WORK/sources.txt
+          find $WORK/build/gen -name 'R.java' >> $WORK/sources.txt
+          javac -encoding UTF-8 -source 8 -target 8 \
+            -bootclasspath $PLATFORM -d $WORK/build/obj @$WORK/sources.txt
+
+          # 4. d8
+          find $WORK/build/obj -name '*.class' > $WORK/classes.txt
+          java -cp $BT/lib/d8.jar com.android.tools.r8.D8 \
+            --lib $PLATFORM --min-api 19 \
+            --output $WORK/build/out \
+            @$WORK/classes.txt
+
+          # 5. add dex + assets to apk
+          cp $WORK/build/out/base.apk $WORK/build/out/unsigned.apk
+          cd $WORK/build/out
+          zip -q -j unsigned.apk classes.dex
+          if [ -d "$WORK/app/src/main/assets" ]; then
+            cd $WORK/app/src/main/assets
+            zip -q -r $WORK/build/out/unsigned.apk .
+          fi
+          cd $WORK/build/out
+
+          # 6. zipalign
+          $BT/zipalign -f 4 unsigned.apk aligned.apk
+
+          # 7. keystore
+          keytool -genkeypair -v -keystore debug.keystore -alias androiddebugkey \
+            -storepass android -keypass android -keyalg RSA -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+          # 8. sign
+          java -jar $BT/lib/apksigner.jar sign \
+            --ks debug.keystore --ks-pass pass:android --key-pass pass:android \
+            --out NisaLauncher.apk aligned.apk
+
+          ls -l NisaLauncher.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NisaLauncher
+          path: ${{ runner.temp }}/nisa-build/build/out/NisaLauncher.apk
