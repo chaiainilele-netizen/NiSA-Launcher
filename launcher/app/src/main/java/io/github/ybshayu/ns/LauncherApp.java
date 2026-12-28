@@ -13,9 +13,16 @@ import io.github.ybshayu.ns.diag.FlightLog;
  */
 public class LauncherApp extends Application {
 
+    private static Context sContext;
+
+    public static Context getAppContext() {
+        return sContext;
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
+        sContext = this;
 
         /* v1.7.8：启动步骤全部包 try/catch。
          * 这是 Application.onCreate，这里抛异常等于桌面根本起不来（车机就黑屏了），
